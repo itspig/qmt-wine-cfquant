@@ -12,6 +12,8 @@ services:
       - "127.0.0.1:15900:5900"  # x11vnc（无密码，只绑定本机）
       - "127.0.0.1:8765:8765"   # CFQuant HTTP API（只绑定本机）
     volumes:
+      # /work 是整包数据：QMT 程序 + CFQuant workfile(pack) + Wine prefix + Python312；
+      # 当前镜像不内置这些内容，详见 README「首次部署挂载」。
       - ./data:/work
     environment:
       TZ: Asia/Shanghai
