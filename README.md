@@ -1,0 +1,291 @@
+# qmt-wine-cfquant
+
+在 Wine 容器里运行券商 QMT + CFQuant 的**生产运行镜像**与部署脚手架。
+
+- 仓库：<https://github.com/itspig/qmt-wine-cfquant>（Private）
+- 镜像：`ghcr.io/itspig/qmt-wine-cfquant:latest`（由 GitHub Actions 构建并推送到 GHCR）
+- 基础镜像：`scottyhardy/docker-wine:stable-11.0-20260531`（Wine 11.0 / Ubuntu 24.04）
+- 目标栈：QMT 3.12 + CFQuant 0.2.102（QMT、CFQuantHome 与账号数据不在本仓库）
+
+> **重要：本仓库和镜像不包含 QMT 券商程序、Windows Python 3.12、CFQuantHome、QMT 账号、密码、API Key 或任何 `/work` 数据。**
+> 这些专有/敏感文件由部署时挂载到容器的 `/work`。请勿把 `/work` 复制进 Git 仓库。
+
+---
+
+## 镜像包含什么
+
+- Wine 11.0 基础环境（`scottyhardy/docker-wine:stable-11.0-20260531`）
+- 无头桌面依赖：`Xvfb`、`openbox`、`x11vnc`、`scrot`、中文字体等
+- 启动编排脚本：`scripts/entrypoint.sh`
+- 健康检查：`scripts/healthcheck.sh`
+- CFQuant Wine 兼容补丁重放脚本：`scripts/reapply_cfquant_wine_fix.py`
+- 不需要也不会读取 `/work` 之外的 QMT 数据
+
+容器启动顺序：
+
+1. 检查并应用 CFQuant `runtime_services.py` 的 Wine 兼容补丁；
+2. 启动 `Xvfb :99`、`openbox`、`x11vnc:5900`；
+3. 启动 QMT（默认 `C:\run_qmt.bat`）；
+4. 等待 QMT 登录/策略加载（默认 45 秒，可调）；
+5. 启动 CFQuant（默认 `C:\cfquant_ctl.py start`）；
+6. 监听 QMT 启动器；QMT 退出时容器退出，交给 Docker `restart` 策略恢复。
+
+## 目录结构
+
+仓库：
+
+```text
+.
+├── .github/workflows/container.yml   # GitHub Actions：构建并推送 GHCR 镜像
+├── Dockerfile
+├── compose.yaml
+├── scripts/
+│   ├── entrypoint.sh
+│   ├── healthcheck.sh
+│   └── reapply_cfquant_wine_fix.py
+├── .dockerignore
+├── .gitignore
+└── README.md
+```
+
+部署数据目录（**由你在部署主机上准备，不入库**）：
+
+```text
+data/                                  # 容器内 /work
+├── wineprefix/
+│   └── drive_c/
+│       ├── run_qmt.bat                # 启动 QMT 的批处理
+│       ├── cfquant_ctl.py             # 可指向 /work/pack/cfquant_ctl.py
+│       ├── qmt -> 东北证券NET专业版   # Windows 路径 C:\qmt（按实际 QMT 目录名）
+│       ├── Program Files/Python312/   # QMT / CFQuant 使用的 Windows Python 3.12
+│       └── 东北证券NET专业版/         # QMT 安装目录（或实际券商 QMT 路径）
+└── pack/
+    ├── python312/                     # 独立 Windows Python 3.12（CFQuant 服务）
+    ├── CFQuantHome/                   # CFQuant 运行目录、日志、状态
+    ├── cfquant_ctl.py
+    └── Pig/Tools/cfquant-mcp/mag_key  # CFQuant HTTP API key（敏感，不入库）
+```
+
+> 现有部署已经具备这套数据；迁移时直接把原 `/vol1/qmt-wine` 的目录内容作为 `./data` 挂载即可。
+> 新环境需要自行准备 QMT 券商安装文件、登录授权、Windows Python 3.12 和 CFQuant 0.2.102。
+
+`run_qmt.bat` 示例：
+
+```bat
+@echo off
+cd /d C:\qmt\bin.x64
+XtItClient.exe
+```
+
+`cfquant_ctl.py` 与 `CFQuantHome` 的路径需与你的数据一致；入口脚本默认使用 Windows 路径：
+
+- `C:\run_qmt.bat`
+- `C:\Program Files\Python312\python.exe`
+- `C:\cfquant_ctl.py`
+
+## 镜像构建（GitHub Actions）
+
+Workflow：`.github/workflows/container.yml`
+
+触发：
+
+- push 到 `main`：构建并推送；
+- push `v*` tag：按 SemVer 打 tag；
+- Pull Request：只构建验证，不推送；
+- `workflow_dispatch`：手动触发。
+
+输出镜像：
+
+```text
+ghcr.io/itspig/qmt-wine-cfquant:latest
+ghcr.io/itspig/qmt-wine-cfquant:sha-<commit>
+```
+
+GitHub Actions 使用 `GITHUB_TOKEN` 登录 GHCR，所需权限已在 workflow 中声明：
+
+```yaml
+permissions:
+  contents: read
+  packages: write
+```
+
+## 部署
+
+### 1. 登录 GHCR（私有镜像）
+
+仓库为 Private 时，镜像默认也是私有包。部署主机需要先登录：
+
+```bash
+# 推荐使用有 read:packages 权限的 fine-grained PAT
+echo "$GHCR_TOKEN" | docker login ghcr.io -u itspig --password-stdin
+```
+
+或在已经登录 `gh` 的本机临时使用：
+
+```bash
+gh auth token | docker login ghcr.io -u itspig --password-stdin
+```
+
+> 不要把 token 写入仓库、compose 或 README。
+
+### 2. 准备数据目录
+
+把准备好的 QMT/CFQuant 数据放到 `./data`（或修改 `compose.yaml` 的挂载路径）：
+
+```bash
+mkdir -p data
+# 例：从旧安装目录复制（注意：这是在部署主机上执行，不是提交到 Git）
+# cp -a /old/qmt-wine/. ./data/
+```
+
+确保 `data/wineprefix/drive_c/run_qmt.bat` 和 `data/pack/python312/Lib/site-packages/cfquant/runtime_services.py` 存在。
+
+### 3. 启动
+
+```bash
+docker compose pull
+docker compose up -d
+docker compose logs -f qmt-wine
+```
+
+默认绑定：
+
+- `127.0.0.1:15900 -> 5900`：x11vnc（无密码，仅本机）
+- `127.0.0.1:8765 -> 8765`：CFQuant HTTP API（仅本机）
+
+不要将 5900/8765 直接暴露到公网。需要远程访问时使用 SSH 隧道：
+
+```bash
+ssh -L 15900:127.0.0.1:15900 -L 8765:127.0.0.1:8765 <user>@<host>
+```
+
+常用环境变量（`compose.yaml` 可覆盖）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `QMT_DATA_DIR` | `/work` | 数据挂载点 |
+| `QMT_AUTOSTART` | `1` | 自动启动 QMT |
+| `CFQUANT_AUTOSTART` | `1` | 自动启动 CFQuant |
+| `QMT_BAT` | `C:\run_qmt.bat` | QMT 启动批处理 |
+| `QMT_STARTUP_WAIT_SECONDS` | `45` | 等 QMT 登录/策略加载的时间 |
+| `CFQUANT_PYTHON` | `C:\Program Files\Python312\python.exe` | Windows Python |
+| `CFQUANT_CTL` | `C:\cfquant_ctl.py` | CFQuant 控制脚本 |
+| `CFQUANT_API_KEY_FILE` | `/work/pack/Pig/Tools/cfquant-mcp/mag_key` | 健康检查用 API Key 文件 |
+| `CFQUANT_WINE_FIX` | `1` | 启动时自动重放 Wine 兼容补丁 |
+| `ENABLE_X11VNC` | `1` | 是否启动 x11vnc |
+| `XVFB_SCREEN` | `1440x900x24` | Xvfb 分辨率/色深 |
+| `X11VNC_PORT` | `5900` | 容器内 VNC 端口 |
+
+内存与进程限制来自 `compose.yaml`：
+
+```yaml
+mem_limit: 3584m
+memswap_limit: 3584m
+pids_limit: 4096
+```
+
+当前实测 QMT + CEF 稳态约 3.1–3.2 GB，QMT 启动/登录峰值约 3.36 GB；**2G 会 OOM，3G 低于峰值**，因此保留 3.5 GiB。不要裁剪 CFQuant 状态监视/恢复调度器。
+
+### 4. 验证
+
+健康检查：
+
+```bash
+docker compose ps
+docker inspect --format '{{.State.Health.Status}}' qmt-wine
+```
+
+API（key 文件只在主机/容器内读取，不打印）：
+
+```bash
+KEY=$(cat data/pack/Pig/Tools/cfquant-mcp/mag_key)
+curl -fsS -H "X-API-Key: $KEY" http://127.0.0.1:8765/api/health
+curl -fsS -H "X-API-Key: $KEY" http://127.0.0.1:8765/api/bindings/status
+curl -fsS -H "X-API-Key: $KEY" 'http://127.0.0.1:8765/api/account?sections=asset,positions'
+```
+
+QMT 正常启动的判断：
+
+- QMT 日志出现 `cfquant lite runtime config loaded path=embedded ... [cfquant 0.2.102]`
+- `on_stock_asset` 回调出现
+- `cfquant.normal.request` 和 `cfquant.trade.request` 在 `cfquant_pipe_hub_status.json` 中为 `ready`
+- `/api/bindings/status` 为 `ready: true`、`native_ready: true`
+
+QMT 3.12 首次加载策略可能先出现一次 `parse error`，随后自动重试成功；请等待并查看上述标记后再判断失败。若 QMT 启动较慢，可提高 `QMT_STARTUP_WAIT_SECONDS`。
+
+### 5. 停止/调试
+
+```bash
+docker compose stop
+```
+
+只启动 X11/VNC、不自动启动 QMT/CFQuant：
+
+```yaml
+environment:
+  QMT_AUTOSTART: "0"
+  CFQUANT_AUTOSTART: "0"
+```
+
+然后进入容器手动检查：
+
+```bash
+docker exec -it qmt-wine bash
+```
+
+VNC 查看（仅本机）：连接 `127.0.0.1:15900`；该 VNC 无密码，请只在本机或 SSH 隧道后使用。不需要 VNC 时设置 `ENABLE_X11VNC=0`。
+
+## CFQuant Wine 兼容性补丁（重要）
+
+当前环境（Wine 11.0 + CPython 3.12）下有一个独立于 QMT 策略的服务端兼容问题：
+
+- CFQuant 的 `PipeHubManager.status()` 会调用 `os.getppid()`；CPython 3.12 在 Windows 下通过 `PssCaptureSnapshot` 实现它；
+- Wine 11.0 未实现该 API，导致 `winedbg` 冻结服务 worker；
+- 入口脚本启动时会自动调用 `scripts/reapply_cfquant_wine_fix.py --apply`，在 `site-packages/cfquant/runtime_services.py` 中写入两处补丁：
+  1. `PipeHubManager.status()` 优先信任 `cfquant_pipe_hub_status.json` 的 `running` + `channel_activity`，不进入 `os.getppid()`；
+  2. `run_powershell_json()` 在 `CFQUANT_DISABLE_POWERSHELL` 默认启用时直接返回 `[]`（次要保护）。
+
+CFQuant **升级会覆盖 `site-packages/cfquant/runtime_services.py`**，但容器重启/入口脚本会自动重放。也可以手动检查：
+
+```bash
+docker exec qmt-wine python3 /opt/qmt-wine/scripts/reapply_cfquant_wine_fix.py --check
+docker exec qmt-wine python3 /opt/qmt-wine/scripts/reapply_cfquant_wine_fix.py --apply
+```
+
+如果新版本 CFQuant 的代码结构已变化，脚本会报错且不修改文件；此时需要人工检查，或在新版本上游修复后设置 `CFQUANT_WINE_FIX=0`。**不要为了省内存裁剪状态监视器/恢复调度器。**
+
+### 关于 QMT 加密策略
+
+Wine 下 QMT 加密策略（627426 字节 base64 格式）的加载未解决；当前方案使用 **managed 明文入口**（481071 字节，含 `EMBEDDED_RUNTIME_CONFIG`）作为 workaround。QMT 3.12 支持本地 Python 明文入口，当前桥接、查询和 `on_stock_asset` 回调正常。不要把“加密策略加载问题”和上面的 Pss `/os.getppid` 服务补丁混为一谈；两者是独立的。
+
+## 构建细节
+
+Dockerfile：
+
+```dockerfile
+FROM scottyhardy/docker-wine:stable-11.0-20260531
+...
+```
+
+本地验证构建：
+
+```bash
+docker build -t qmt-wine-cfquant:local .
+```
+
+GitHub Actions 构建时平台为 `linux/amd64`。镜像推送要求仓库的 `GITHUB_TOKEN` 具有 `packages: write`，workflow 已声明。
+
+## 已知限制
+
+- **QMT 是券商专有桌面程序**，必须单独获取和授权；本仓库不提供 QMT 安装包。
+- QMT + CEF 是主要内存来源（约 2.5 GB）；当前镜像保留完整状态监视/调度器与 VNC，内存约 3.5 GiB 上限。
+- x11vnc 使用 `-nopw`，只应绑定本机/SSH 隧道；生产环境请额外加网络访问控制。
+- Wine 11.0 缺少 `PssCaptureSnapshot` 等 API；升级 Wine、PlayOnLinux/WineHQ 版本前需重新验证服务补丁。
+- 当前未做实盘下单验证；只验证了账户/持仓查询、`normal`/`trade` 通道就绪。
+- QMT 自动重启的登录密码未在仓库/镜像中配置；生产环境需通过 QMT 配置或绑定配置单独设置，勿写入 Git。
+
+## 相关项目
+
+- [scottyhardy/docker-wine](https://hub.docker.com/r/scottyhardy/docker-wine)
+- [CFQuant](https://cfquant.org/docs/deployment.html) / [cfquant on PyPI](https://pypi.org/project/cfquant/)
+- [QMT 知识库](https://knowledge.thinktrader.net/docs/python/interface_operation.html)
