@@ -1,0 +1,36 @@
+name: Export GHCR image artifact
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Login GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull production image
+        run: docker pull ghcr.io/itspig/qmt-wine-cfquant:latest
+
+      - name: Save compressed image
+        run: docker save ghcr.io/itspig/qmt-wine-cfquant:latest | gzip -1 > qmt-wine-cfquant-image.tar.gz
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: qmt-wine-cfquant-image
+          path: qmt-wine-cfquant-image.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+      - name: Show digest
+        run: docker image inspect ghcr.io/itspig/qmt-wine-cfquant:latest --format 'Id={{.Id}} Arch={{.Architecture}}'
