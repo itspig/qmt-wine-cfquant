@@ -1,0 +1,20 @@
+name: Make GHCR package public
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  make-public:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set container package visibility to public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          gh api --method PATCH "/users/${GITHUB_REPOSITORY_OWNER}/packages/container/qmt-wine-cfquant" -f visibility=public
+          gh api "/users/${GITHUB_REPOSITORY_OWNER}/packages/container/qmt-wine-cfquant" --jq .visibility
