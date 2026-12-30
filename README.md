@@ -2,7 +2,7 @@
 
 在 Wine 容器里运行券商 QMT + CFQuant 的**生产运行镜像**与部署脚手架。
 
-- 仓库：<https://github.com/itspig/qmt-wine-cfquant>（Private）
+- 仓库：<https://github.com/itspig/qmt-wine-cfquant>（Public）
 - 镜像：`ghcr.io/itspig/qmt-wine-cfquant:latest`（由 GitHub Actions 构建并推送到 GHCR）
 - 基础镜像：`scottyhardy/docker-wine:stable-11.0-20260531`（Wine 11.0 / Ubuntu 24.04）
 - 目标栈：QMT 3.12 + CFQuant 0.2.102（QMT、CFQuantHome 与账号数据不在本仓库）
@@ -20,6 +20,24 @@
 - 健康检查：`scripts/healthcheck.sh`
 - CFQuant Wine 兼容补丁重放脚本：`scripts/reapply_cfquant_wine_fix.py`
 - 不需要也不会读取 `/work` 之外的 QMT 数据
+
+## 首次部署挂载：不能只挂「QMT 程序 + workfile」两个目录
+
+当前镜像是**轻量运行镜像**，不包含 Windows Python 3.12、CFQuant、CFQuantHome 或预置 Wine prefix。因此按当前设计，**只挂 QMT 程序目录和 workfile 数据目录不够**；还需要 Wine prefix 和 CFQuant 的 Windows Python/CFQuant 运行时。当前实际需要的三块内容是：
+
+1. **QMT 证券程序目录**（QMT 安装目录，包含 `bin.x64`、`datadir`、`userdata`、`config`、`python`、`cfquant_managed`；Windows 路径 `C:\qmt`）
+2. **CFQuant 工作目录（workfile）**：`pack/`，包含 `CFQuantHome`、`python312`（Windows Python 3.12 + `cfquant`）、`Pig/`（API key 等）、`cfquant_ctl.py`
+3. **Wine prefix**：`wineprefix/`，包含 `system.reg`/`user.reg`、`dosdevices`、Windows 系统目录，以及 `C:\Program Files\Python312` 等运行库
+
+现有 `compose.yaml` 为了方便迁移，使用 **`./data:/work` 一个整包挂载**（`data/wineprefix` + `data/pack`）；它不是“只挂两个目录”的安装器。若按目录拆分，建议至少是：
+
+| 宿主机 | 容器内 | 内容 |
+|---|---|---|
+| `./qmt` | `/work/wineprefix/drive_c/东北证券NET专业版` | QMT 程序 + userdata + 策略/配置 |
+| `./workfile` | `/work/pack` | CFQuantHome、Python312/CFQuant、Pig/API key、cfquant_ctl.py |
+| `./wineprefix` | `/work/wineprefix` | Wine 注册表/系统目录（不含上面的 QMT 程序目录） |
+
+拆分挂载需要同时保留 `drive_c/qmt` 指向 QMT 目录的链接；当前 `compose.yaml` 默认仍使用单卷 `./data:/work`。**若希望最终只需挂两个目录，就必须把 Windows Python + CFQuant + Wine prefix 预置进镜像，或使用预置 prefix 的基础镜像；这属于后续镜像改造，当前版本没有这样做，不要按“两目录即可”来准备。**
 
 容器启动顺序：
 
@@ -66,7 +84,7 @@ data/                                  # 容器内 /work
     └── Pig/Tools/cfquant-mcp/mag_key  # CFQuant HTTP API key（敏感，不入库）
 ```
 
-> 现有部署已经具备这套数据；迁移时直接把原 `/vol1/qmt-wine` 的目录内容作为 `./data` 挂载即可。
+> 现有部署已经具备这套数据；迁移时把原数据目录内容作为 `./data` 挂载即可（不要把账号、API key 或 QMT 文件提交到 Git）。
 > 新环境需要自行准备 QMT 券商安装文件、登录授权、Windows Python 3.12 和 CFQuant 0.2.102。
 
 `run_qmt.bat` 示例：
@@ -111,9 +129,11 @@ permissions:
 
 ## 部署
 
-### 1. 登录 GHCR（私有镜像）
+GitHub Actions 在公开仓库的标准 GitHub-hosted runner 上不消耗私有仓库的月度额度（以 GitHub 官方计费说明为准）；当前仓库已设为 **Public**。**GHCR 包可见性独立于仓库**，目前匿名检查 `ghcr.io/itspig/qmt-wine-cfquant` 仍返回 401（包仍为私有），所以部署主机仍需登录，或者在 GitHub Packages 设置中把包改为 Public。
 
-仓库为 Private 时，镜像默认也是私有包。部署主机需要先登录：
+### 1. 登录 GHCR
+
+当前包为私有，部署主机需要先登录；若之后把包设为 Public，可跳过这一步：
 
 ```bash
 # 推荐使用有 read:packages 权限的 fine-grained PAT
@@ -184,7 +204,7 @@ memswap_limit: 3584m
 pids_limit: 4096
 ```
 
-当前实测 QMT + CEF 稳态约 3.1–3.2 GB，QMT 启动/登录峰值约 3.36 GB；**2G 会 OOM，3G 低于峰值**，因此保留 3.5 GiB。不要裁剪 CFQuant 状态监视/恢复调度器。
+当前实测 QMT + CEF 稳态约 3.1–3.3 GB，QMT 启动/登录峰值可达约 3.4–3.5 GB；**2G 会 OOM，3G 低于峰值**，因此保留 3.5 GiB。不要裁剪 CFQuant 状态监视/恢复调度器。
 
 ### 4. 验证
 
@@ -257,6 +277,46 @@ docker exec qmt-wine python3 /opt/qmt-wine/scripts/reapply_cfquant_wine_fix.py -
 ### 关于 QMT 加密策略
 
 Wine 下 QMT 加密策略（627426 字节 base64 格式）的加载未解决；当前方案使用 **managed 明文入口**（481071 字节，含 `EMBEDDED_RUNTIME_CONFIG`）作为 workaround。QMT 3.12 支持本地 Python 明文入口，当前桥接、查询和 `on_stock_asset` 回调正常。不要把“加密策略加载问题”和上面的 Pss `/os.getppid` 服务补丁混为一谈；两者是独立的。
+
+## CFQuant 后续升级（当前是数据卷内升级）
+
+当前镜像**不安装 CFQuant**；CFQuant 位于数据卷 `data/pack/python312/Lib/site-packages/cfquant`。因此 `docker compose pull` 只会更新 Wine/启动脚本，不会更新 CFQuant；升级需要在数据卷内进行。
+
+推荐流程（维护窗口，避免盘中升级）：
+
+1. 备份 `data/pack/python312`、`data/pack/CFQuantHome` 和 QMT 策略/配置（至少保留一份可回滚的 Python 目录）。
+2. 停止容器，避免服务/QMT 正在加载半更新包：
+
+   ```bash
+   docker compose stop qmt-wine
+   ```
+
+3. 在同一个数据卷中用 Windows Python 升级 CFQuant（示例，版本按实际发布号替换）：
+
+   ```bash
+   docker compose run --rm --entrypoint bash qmt-wine -lc \
+     'cd /work && LANG=zh_CN.GBK LC_ALL=zh_CN.GBK wine "C:\Program Files\Python312\python.exe" -m pip install --upgrade "cfquant==<版本>"'
+   ```
+
+   若 CFQuant 使用本地 wheel 或 Web 控制台的“项目更新”，按同样方式更新 `data/pack/python312`；离线环境可把 wheel 放到 `data/wheels` 后用 `pip install --upgrade /work/wheels/cfquant-<版本>-*.whl`。
+
+4. 重新启动：
+
+   ```bash
+   docker compose up -d
+   ```
+
+5. 入口脚本会自动按新版本重新应用 `runtime_services.py` 的 Wine 补丁。检查：
+
+   ```bash
+   docker exec qmt-wine python3 /opt/qmt-wine/scripts/reapply_cfquant_wine_fix.py --check
+   docker compose logs --tail=100 qmt-wine
+   ```
+
+6. 如果新版本的 `PipeHubManager.status()` / `run_powershell_json()` 代码结构变化，重放脚本会报错且不修改文件；需要人工检查并更新脚本，不能静默跳过。若新版本已在上游修复 Pss/`os.getppid` 问题，可设置 `CFQUANT_WINE_FIX=0` 跳过重放。
+7. 升级可能让 CFQuant 重新生成 QMT managed 策略；QMT 3.12 首次加载可能先 `parse error` 后重试成功。请等到出现 `path=embedded` 和 `on_stock_asset` 回调，再验证 `/api/health`、`/api/bindings/status`、`/api/account`，并确认 `normal`/`trade` 均为 `ready`。
+
+**更严格的版本化方案（可选，当前未做）**：把 Windows Python + CFQuant 也打进镜像，按 `cfquant` 版本打镜像 tag；部署时只挂 QMT 程序目录和 workfile 数据目录，升级变成 `docker compose pull` + 重启。当前仓库故意未把 CFQuant runtime 放进去，避免与 QMT/账号数据强耦合，也避免每次 CFQuant 升级都要重建 3.5GB 镜像。
 
 ## 构建细节
 
