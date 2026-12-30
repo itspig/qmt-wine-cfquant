@@ -274,6 +274,8 @@ docker exec qmt-wine python3 /opt/qmt-wine/scripts/reapply_cfquant_wine_fix.py -
 
 如果新版本 CFQuant 的代码结构已变化，脚本会报错且不修改文件；此时需要人工检查，或在新版本上游修复后设置 `CFQUANT_WINE_FIX=0`。**不要为了省内存裁剪状态监视器/恢复调度器。**
 
+补丁还会把 `PipeHubManager.status()` 中的 `owned_parent` 固定为 `False`，避免状态文件刚启动、`channel_activity` 为空时仍调用 `os.getppid()` 触发 Wine 未实现的 `PssCaptureSnapshot`。
+
 ### 关于 QMT 加密策略
 
 Wine 下 QMT 加密策略（627426 字节 base64 格式）的加载未解决；当前方案使用 **managed 明文入口**（481071 字节，含 `EMBEDDED_RUNTIME_CONFIG`）作为 workaround。QMT 3.12 支持本地 Python 明文入口，当前桥接、查询和 `on_stock_asset` 回调正常。不要把“加密策略加载问题”和上面的 Pss `/os.getppid` 服务补丁混为一谈；两者是独立的。

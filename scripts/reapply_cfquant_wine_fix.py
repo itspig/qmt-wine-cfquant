@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reapply the two Wine-compatibility fixes to installed cfquant runtime_services.py.
+"""Reapply the Wine-compatibility fixes to installed cfquant runtime_services.py.
 
 The fixes live in site-packages and are overwritten by a cfquant package upgrade.
 Usage:
@@ -60,6 +60,16 @@ NEW_POWERSHELL = '''def run_powershell_json(script, timeout=3.0):
 
 POWERSHELL_MARKER = 'CFQUANT_DISABLE_POWERSHELL'
 
+OLD_OWNED_PARENT = '''                    owned_parent = (status_pid == int(os.environ.get("CFQUANT_CENTER_PARENT_PID") or 0)
+                                    and status_pid == os.getppid())
+'''
+
+NEW_OWNED_PARENT = '''                    # Wine: do not call os.getppid() (CPython 3.12 uses PssCaptureSnapshot).
+                    owned_parent = False
+'''
+
+OWNED_PARENT_MARKER = '# Wine: do not call os.getppid()'
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -94,8 +104,18 @@ def main():
         print("ERROR: run_powershell_json() code pattern not found; inspect %s" % path, file=sys.stderr)
         return 4
 
+    if OWNED_PARENT_MARKER in text:
+        owned_parent_state = "already"
+    elif OLD_OWNED_PARENT in text:
+        text = text.replace(OLD_OWNED_PARENT, NEW_OWNED_PARENT, 1)
+        owned_parent_state = "missing"
+    else:
+        print("ERROR: PipeHubManager.status() owned_parent pattern not found; inspect %s" % path, file=sys.stderr)
+        return 5
+
     print("path=%s" % path)
     print("PipeHubManager.status(): %s" % status_state)
+    print("PipeHubManager.status() owned_parent: %s" % owned_parent_state)
     print("run_powershell_json(): %s" % powershell_state)
 
     if updated_comment_old in text:
@@ -112,7 +132,8 @@ def main():
     if args.apply:
         print("ALREADY PATCHED; no write")
         return 0
-    return 0 if (status_state == "already" and powershell_state == "already") else 1
+    return 0 if (status_state == "already" and owned_parent_state == "already"
+                 and powershell_state == "already") else 1
 
 
 # Older wording in the Python comment; only replace if present after a patch.
