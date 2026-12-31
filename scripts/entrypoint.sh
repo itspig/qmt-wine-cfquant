@@ -43,8 +43,10 @@ if [ "${ENABLE_X11VNC:-1}" = "1" ] && ! pgrep -x x11vnc >/dev/null 2>&1; then
 fi
 
 QMT_PID=""
+STOPPING=0
 cleanup() {
     trap - TERM INT
+    STOPPING=1
     for pid in ${QMT_PID:-} ${CFQUANT_PID:-}; do
         kill "$pid" 2>/dev/null || true
     done
@@ -82,7 +84,11 @@ log "startup sequence submitted; container will stay alive while QMT is running"
 
 if [ -n "${QMT_PID:-}" ]; then
     wait "$QMT_PID" || true
-    log "QMT launcher exited; exiting so Docker can restart the container"
+    if [ "$STOPPING" = "1" ]; then
+        log "stop signal received; QMT launcher stopped; exiting cleanly"
+        exit 0
+    fi
+    log "QMT launcher exited unexpectedly; exiting so Docker can restart the container"
     exit 1
 fi
 
